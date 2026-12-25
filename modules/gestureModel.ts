@@ -1,4 +1,14 @@
 import type { LayersModel, Tensor } from '@tensorflow/tfjs';
+import type { LiteGesture } from './liteGesture';
+
+export type InferenceEngine = 'tfjs' | 'wasm' | 'webgpu';
+export type InferenceReport = {
+  engine: InferenceEngine;
+  size: number;
+  tfMs: number;
+  liteMs: number;
+  maxDelta: number;
+};
 import {
   GESTURE_FEATURE_SIZE,
   GESTURE_MODEL_LABELS,
@@ -51,15 +61,16 @@ export function createGestureCommandTcn(tf: TensorFlow) {
   const model = tf.sequential();
   model.add(tf.layers.conv1d({
     inputShape: [GESTURE_SEQUENCE_LENGTH, GESTURE_FEATURE_SIZE],
-    filters: 48,
+    filters: 24,
     kernelSize: 5,
     padding: 'same',
     activation: 'relu',
   }));
-  model.add(tf.layers.conv1d({ filters: 64, kernelSize: 3, dilationRate: 2, padding: 'same', activation: 'relu' }));
+  // Keep the five-frame receptive field. TFJS lacks gradients for dilated conv2d.
+  model.add(tf.layers.conv1d({ filters: 32, kernelSize: 5, padding: 'same', activation: 'relu' }));
   model.add(tf.layers.dropout({ rate: 0.2 }));
   model.add(tf.layers.globalAveragePooling1d({}));
-  model.add(tf.layers.dense({ units: 64, activation: 'relu' }));
+  model.add(tf.layers.dense({ units: 32, activation: 'relu' }));
   model.add(tf.layers.dropout({ rate: 0.2 }));
   model.add(tf.layers.dense({ units: GESTURE_MODEL_LABELS.length, activation: 'softmax' }));
   model.compile({ optimizer: tf.train.adam(0.001), loss: 'categoricalCrossentropy', metrics: ['accuracy'] });
@@ -135,6 +146,10 @@ class GestureDatasetStore {
 }
 
 export class GestureCommandModel {
+  private lite: LiteGesture | null = null;
+  private generation = 0;
+  private sequenceId = 0;
+  private predicting = false;
   private tf: TensorFlow | null = null;
   private model: LayersModel | null = null;
   private readonly sequenceBuffer = new GestureSequenceBuffer();
@@ -144,6 +159,71 @@ export class GestureCommandModel {
 
   get hasModel() {
     return this.model !== null;
+  }
+
+  get engine(): InferenceEngine {
+    return this.lite?.backend ?? 'tfjs';
+  }
+
+  private tfPredict(values: Float32Array): Float32Array {
+    const tf = this.tf!;
+    return tf.tidy(() => {
+      const input = tf.tensor3d(values, [1, GESTURE_SEQUENCE_LENGTH, GESTURE_FEATURE_SIZE]);
+      const output = this.model!.predict(input);
+      const tensor = (Array.isArray(output) ? output[0] : output) as Tensor;
+      return Float32Array.from(tensor.dataSync());
+    });
+  }
+
+  async exportLite() {
+    const { exportTcn } = await import('./tcnExport');
+    if (!this.model) throw new Error('저장된 학습 모델이 없습니다');
+    return exportTcn(this.model);
+  }
+
+  selectTf() {
+    this.generation++;
+    this.resetSequence();
+    this.lite?.dispose();
+    this.lite = null;
+  }
+
+  async selectLite(target: 'webgpu' | 'wasm'): Promise<InferenceReport> {
+    this.selectTf();
+    const id = this.generation;
+    const bytes = await this.exportLite();
+    const { LiteGesture } = await import('./liteGesture');
+    const candidate = await LiteGesture.open(bytes, target);
+    try {
+      const samples = await this.dataset.list();
+      let tfMs = 0;
+      let liteMs = 0;
+      let maxDelta = 0;
+      // Discard warm-up. Include a nonzero synthetic probe even for an empty store.
+      const probe = Float32Array.from({ length: GESTURE_SEQUENCE_LENGTH * GESTURE_FEATURE_SIZE }, (_, i) => Math.sin(i * 0.19));
+      for (let i = -1; i < 8; i++) {
+        if (id !== this.generation) throw new Error('모델이 변경되었습니다');
+        const values = samples[i]?.values ?? probe;
+        const start = performance.now();
+        const reference = this.tfPredict(values);
+        const middle = performance.now();
+        const output = await candidate.predict(values);
+        if (i >= 0) {
+          tfMs += (middle - start) / 8;
+          liteMs += (performance.now() - middle) / 8;
+        }
+        if (output.length !== reference.length) throw new Error('출력 크기 불일치');
+        reference.forEach((v, j) => { maxDelta = Math.max(maxDelta, Math.abs(output[j] - v)); });
+        if (!Number.isFinite(maxDelta) || maxDelta > 0.001) throw new Error('확률 차이가 커서 전환하지 않았습니다');
+      }
+      if (id !== this.generation) throw new Error('모델이 변경되었습니다');
+      this.lite = candidate;
+      this.resetSequence();
+      return { engine: this.engine, size: bytes.byteLength, tfMs, liteMs, maxDelta };
+    } catch (error) {
+      candidate.dispose();
+      throw error;
+    }
   }
 
   initialize() {
@@ -206,6 +286,7 @@ export class GestureCommandModel {
         },
       });
       await model.save(GESTURE_MODEL_URL);
+      this.selectTf();
       this.model?.dispose();
       this.model = model;
       this.sequenceBuffer.reset();
@@ -220,35 +301,43 @@ export class GestureCommandModel {
     }
   }
 
-  predictFrame(features: number[]): GestureModelPrediction | null {
+  async predictFrame(features: number[]): Promise<GestureModelPrediction | null> {
     if (!this.tf || !this.model || !this.sequenceBuffer.push(features)) return null;
     this.frameIndex += 1;
+    if (this.predicting || this.frameIndex % 3 !== 0) return null;
     const sequence = this.sequenceBuffer.snapshot();
-    if (!sequence || this.frameIndex % 3 !== 0) return null;
-
-    const tf = this.tf;
-    return tf.tidy(() => {
-      const input = tf.tensor3d(
-        new Float32Array(sequence.flat()),
-        [1, GESTURE_SEQUENCE_LENGTH, GESTURE_FEATURE_SIZE],
-      );
-      const output = this.model!.predict(input);
-      const tensor = (Array.isArray(output) ? output[0] : output) as Tensor;
-      const probabilities = tensor.dataSync();
+    if (!sequence) return null;
+    const id = this.sequenceId;
+    this.predicting = true;
+    try {
+      const values = new Float32Array(sequence.flat());
+      const probabilities = this.lite ? await this.lite.predict(values) : this.tfPredict(values);
+      if (id !== this.sequenceId) return null;
+      if (probabilities.length !== GESTURE_MODEL_LABELS.length || !probabilities.every(Number.isFinite)) {
+        throw new Error('제스처 모델 출력 오류');
+      }
       let bestIndex = 0;
       for (let index = 1; index < probabilities.length; index += 1) {
         if (probabilities[index] > probabilities[bestIndex]) bestIndex = index;
       }
       return { label: GESTURE_MODEL_LABELS[bestIndex], confidence: probabilities[bestIndex] };
-    });
+    } catch (error) {
+      if (id !== this.sequenceId) return null;
+      this.selectTf();
+      throw error;
+    } finally {
+      this.predicting = false;
+    }
   }
 
   resetSequence() {
+    this.sequenceId++;
     this.sequenceBuffer.reset();
     this.frameIndex = 0;
   }
 
   async clearModel() {
+    this.selectTf();
     const tf = await this.requireTensorFlow();
     this.model?.dispose();
     this.model = null;
@@ -261,6 +350,7 @@ export class GestureCommandModel {
   }
 
   dispose() {
+    this.selectTf();
     this.model?.dispose();
     this.model = null;
     this.dataset.close();

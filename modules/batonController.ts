@@ -1,4 +1,5 @@
 import { Euler, Quaternion } from 'three';
+import { smoothingAlpha } from './motionCalibration';
 import type { BatonFrame, BatonPose } from './types';
 
 const distance = (a: BatonPose['position'], b: BatonPose['position']) =>
@@ -35,7 +36,7 @@ export class BatonController {
 
     if (measurement) {
       this.lastSeen = now;
-      const alpha = 1 - Math.exp(-2 * Math.PI * this.smoothingHz * dt);
+      const alpha = smoothingAlpha(this.smoothingHz, dt);
       const previousPosition = { ...this.frame.position };
       this.frame.position = {
         x: this.frame.position.x + (measurement.position.x - this.frame.position.x) * alpha,

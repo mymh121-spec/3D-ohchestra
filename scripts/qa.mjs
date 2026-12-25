@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 
 const chromePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-const baseUrl = 'http://localhost:3000/';
+const baseUrl = process.env.QA_URL || 'http://localhost:3000/';
 const resultsDir = 'test-results';
 await mkdir(resultsDir, { recursive: true });
 

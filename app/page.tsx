@@ -8,6 +8,8 @@ import {
   Volume2, VolumeX, Waves,
 } from 'lucide-react';
 import { BatonStage } from '@/components/baton-stage';
+import { GestureLab } from '@/components/gesture-lab';
+import type { LabSession } from '@/modules/labSession';
 import { GestureTrainingPanel, type GestureModelStatus } from '@/components/gesture-training-panel';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
@@ -26,6 +28,7 @@ import {
   emptyGestureSampleCounts,
   type GestureSampleCounts,
   type GestureTrainingProgress,
+  type InferenceEngine,
 } from '@/modules/gestureModel';
 import {
   GESTURE_SEQUENCE_LENGTH,
@@ -138,6 +141,8 @@ export default function Home() {
   const beatTrackerRef = useRef<BeatTracker | null>(null);
   const gestureCommandRef = useRef<GestureCommandDetector | null>(null);
   const gestureModelRef = useRef<GestureCommandModel | null>(null);
+  const labRef = useRef<LabSession | null>(null);
+  const [engine, setEngine] = useState<InferenceEngine>('tfjs');
   const learnedCommandGateRef = useRef<LearnedCommandGate | null>(null);
   const modeRef = useRef<InputMode>('simulation');
   const cameraStateRef = useRef<CameraState>('off');
@@ -173,6 +178,8 @@ export default function Home() {
   const [beatsPerBar, setBeatsPerBar] = useState(4);
   const [beatInfo, setBeatInfo] = useState<BeatEvent>(INITIAL_BEAT);
   const [detectionMs, setDetectionMs] = useState(0);
+  const [handDevice, setHandDevice] = useState<'CPU' | 'GPU'>('CPU');
+  const [handSwitching, setHandSwitching] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(true);
   const [frame, setFrame] = useState<BatonFrame>(INITIAL_FRAME);
   const [mapped, setMapped] = useState<MappingOutput>(INITIAL_MAPPING);
@@ -190,6 +197,13 @@ export default function Home() {
     { name: '3rd Harmonic 1320', level: 0.16, hasFile: false },
   ]);
   const [audioMeter, setAudioMeter] = useState(0);
+
+  const resetRecognition = useCallback(() => {
+    gestureCommandRef.current?.reset();
+    learnedCommandGateRef.current?.reset();
+    gestureModelRef.current?.resetSequence();
+    beatTrackerRef.current?.reset();
+  }, []);
 
   useEffect(() => {
     const camera = new CameraInput();
@@ -224,6 +238,11 @@ export default function Home() {
       setGestureModelMessage('TensorFlow.js 초기화 실패');
     });
     const executeGestureCommand = (command: ConductorCommand) => {
+      if (labRef.current) {
+        labRef.current.record(command, performance.now());
+        return;
+      }
+      if (!gestureCommandsEnabledRef.current || modeRef.current !== 'camera') return;
       setLastCommand(COMMAND_LABELS[command]);
       switch (command) {
         case 'mute':
@@ -281,6 +300,8 @@ export default function Home() {
     let animationFrame = 0;
     const tick = (now: number) => {
       const activeMode = modeRef.current;
+      labRef.current?.tick(now, resetRecognition);
+      if (activeMode === 'simulation') labRef.current?.observe(simulationPoseRef.current, now);
       if (
         cameraStateRef.current === 'ready' &&
         videoRef.current &&
@@ -290,6 +311,7 @@ export default function Home() {
         if (handDetectorRef.current) {
           const detection = handDetectorRef.current.detect(videoRef.current, previewRef.current ?? undefined, now);
           if (detection) {
+            if (activeMode === 'camera') labRef.current?.observe(detection.pose, now);
             setHandDetected(detection.handCount > 0);
             setHandedness(detection.handedness);
             setHandGesture(detection.gesture);
@@ -321,16 +343,27 @@ export default function Home() {
               if (collecting) {
                 gestureCommand.reset();
                 learnedCommandGate.release();
-              } else if (gestureCommandsEnabledRef.current) {
+              } else if (activeMode === 'camera' && (labRef.current?.evaluating ?? gestureCommandsEnabledRef.current)) {
                 let command: ConductorCommand | null = null;
                 if (gestureModelEnabledRef.current && gestureModel.hasModel) {
                   gestureCommand.reset();
                   if (detection.modelFeatures) {
-                    const prediction = gestureModel.predictFrame(detection.modelFeatures);
-                    if (prediction) {
+                    void gestureModel.predictFrame(detection.modelFeatures).then((prediction) => {
+                      if (!prediction || disposed) return;
+                      if (performance.now() - now > 400) {
+                        learnedCommandGate.release();
+                        return;
+                      }
                       setGestureModelPrediction(prediction);
-                      command = learnedCommandGate.update(prediction, now);
-                    }
+                      const action = learnedCommandGate.update(prediction, now);
+                      if (action) executeGestureCommand(action);
+                    }).catch(() => {
+                      if (disposed) return;
+                      labRef.current?.finish(false);
+                      resetRecognition();
+                      setEngine('tfjs');
+                      setGestureModelMessage('추론 오류 · TensorFlow.js로 복귀');
+                    });
                   } else {
                     gestureModel.resetSequence();
                     learnedCommandGate.release();
@@ -369,13 +402,15 @@ export default function Home() {
       const beat = beatTracker.update(nextFrame.tracking === 'idle' ? null : nextFrame);
       if (beat) {
         setBeatInfo(beat);
-        if (beatSyncRef.current && beat.bpm && beat.confidence >= 0.45) {
+        if (!labRef.current && beatSyncRef.current && beat.bpm && beat.confidence >= 0.45) {
           audio.setTempoBpm(beat.bpm);
           setTempoBpm(beat.bpm);
         }
       }
-      audio.applyMapping(nextMapping, mappingSettingsRef.current.rampSeconds);
-      if (nextFrame.suddenStop) audio.handleSuddenStop(mappingSettingsRef.current.suddenStopAction);
+      if (!labRef.current) {
+        audio.applyMapping(nextMapping, mappingSettingsRef.current.rampSeconds);
+        if (nextFrame.suddenStop) audio.handleSuddenStop(mappingSettingsRef.current.suddenStopAction);
+      }
 
       if (now - lastUiUpdateRef.current > 65) {
         lastUiUpdateRef.current = now;
@@ -392,7 +427,8 @@ export default function Home() {
       cancelAnimationFrame(animationFrame);
       if (captureTimerRef.current) clearTimeout(captureTimerRef.current);
       camera.stop();
-      handDetector.close();
+      handDetectorRef.current?.close();
+      handDetectorRef.current = null;
       gestureModel.dispose();
       audio.dispose();
       beatTrackerRef.current = null;
@@ -400,7 +436,7 @@ export default function Home() {
       gestureModelRef.current = null;
       learnedCommandGateRef.current = null;
     };
-  }, []);
+  }, [resetRecognition]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -411,6 +447,8 @@ export default function Home() {
   }, []);
 
   const changeMode = (next: InputMode) => {
+    labRef.current?.finish(false);
+    resetRecognition();
     setMode(next);
     modeRef.current = next;
   };
@@ -471,6 +509,8 @@ export default function Home() {
     if (!model) return;
     cancelGestureCapture();
     changeGestureModelEnabled(false);
+    model.selectTf();
+    setEngine('tfjs');
     setGestureModelStatus('training');
     setGestureTrainingProgress(null);
     setGestureModelMessage('TCN 모델 학습 준비 중');
@@ -492,6 +532,7 @@ export default function Home() {
     if (!model || !window.confirm('저장된 학습 데이터와 모델을 모두 삭제할까요?')) return;
     cancelGestureCapture();
     changeGestureModelEnabled(false);
+    setEngine('tfjs');
     setGestureModelMessage('로컬 학습 데이터 삭제 중');
     try {
       await model.clearModel();
@@ -534,6 +575,30 @@ export default function Home() {
       setHandState('error');
     }
   }, []);
+
+  const switchHandDevice = async (device: 'CPU' | 'GPU') => {
+    const previous = handDetectorRef.current;
+    if (!previous || previous.state !== 'ready' || handSwitching || previous.delegate === device) return;
+    setHandSwitching(true);
+    const candidate = new HandDetection(device);
+    try {
+      await candidate.initialize();
+      const video = videoRef.current;
+      if (!video || cameraStateRef.current !== 'ready' || handDetectorRef.current !== previous ||
+          !candidate.detect(video, undefined, performance.now())) {
+        throw new Error('카메라 프레임 확인 실패');
+      }
+      resetRecognition();
+      handDetectorRef.current = candidate;
+      previous.close();
+      setHandDevice(device);
+    } catch {
+      candidate.close();
+      throw new Error('손 추적 장치 변경 실패 · 기존 장치 유지');
+    } finally {
+      setHandSwitching(false);
+    }
+  };
 
   const toggleCamera = async () => {
     const camera = cameraRef.current;
@@ -703,14 +768,15 @@ export default function Home() {
           </div>
 
           <aside className="control-panel side-console">
-            <Tabs defaultValue="input">
+            <Tabs defaultValue="input" onValueChange={() => labRef.current?.finish(false)}>
               <TabsList className="console-tabs">
                 <TabsTrigger value="input">입력</TabsTrigger>
                 <TabsTrigger value="mapping">매핑</TabsTrigger>
                 <TabsTrigger value="learning">학습</TabsTrigger>
+                <TabsTrigger value="lab">실험실</TabsTrigger>
               </TabsList>
 
-              <TabsContent value="input" className="tab-body">
+              <TabsContent value="input" keepMounted className="tab-body">
                 <div className="section-title"><div><span className="eyebrow">CAMERA</span><h2>맨손 입력</h2></div><Camera size={17} /></div>
                 <div className="conductor-options">
                   <div>
@@ -784,6 +850,19 @@ export default function Home() {
                 />
               </TabsContent>
 
+              <TabsContent value="lab" keepMounted className="tab-body">
+                <GestureLab
+                  session={labRef} onSession={(run) => { labRef.current = run; }}
+                  model={gestureModelRef} engine={engine} onEngine={setEngine}
+                  ready={gestureModelStatus === 'ready'}
+                  blocked={gestureCaptureLabel !== null || gestureModelStatus === 'training' || handSwitching}
+                  handDevice={handDevice} handReady={handState === 'ready' && cameraState === 'ready'}
+                  handMs={detectionMs} onDevice={switchHandDevice}
+                  camera={mode === 'camera'} detected={cameraState === 'ready' && handDetected}
+                  learned={gestureModelEnabled} hz={mappingSettings.smoothingHz}
+                  onHz={(value) => updateMapping('smoothingHz', value)} reset={resetRecognition}
+                />
+              </TabsContent>
             </Tabs>
           </aside>
 

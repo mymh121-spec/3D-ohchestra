@@ -45,10 +45,11 @@ export default defineConfig(async () => {
   const { cloudflare } = await import('@cloudflare/vite-plugin');
 
   return {
+    optimizeDeps: { include: ['flatbuffers', '@litertjs/core'] },
     css: { postcss: { plugins: [tailwindcss()] } },
     server: {
       watch: {
-        ignored: ['**/public/mediapipe/**'],
+        ignored: ['**/public/mediapipe/**', '**/public/litert/**', '**/work/**', '**/test-results/**'],
         ...(isCodexSeatbeltSandbox ? { useFsEvents: false, usePolling: true } : {}),
       },
     },

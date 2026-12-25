@@ -1,0 +1,15 @@
+{
+  "schema": "autosim-problem/1",
+  "id": "hand_motion",
+  "description": "Predict the measured normalized palm center and apparent depth at a requested horizon. The same gesture is repeated in three non-overlapping four-second segments. Prediction error is not ground-truth physical pose error.",
+  "protocol": "predict",
+  "entry": "predict",
+  "inputs": {
+    "elapsed_ms": { "unit": "ms", "description": "Interval between the two available observations" },
+    "horizon_ms": { "unit": "ms", "description": "Requested prediction horizon" },
+    "prev_x": {}, "prev_y": {}, "prev_z": {},
+    "hand_x": {}, "hand_y": {}, "hand_z": {}
+  },
+  "targets": { "next_x": {}, "next_y": {}, "next_z": {} },
+  "split": { "rule": "column", "key": "split" }
+}

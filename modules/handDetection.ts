@@ -82,6 +82,8 @@ export function measureHandLandmarks(
 }
 
 export class HandDetection {
+  constructor(readonly delegate: 'CPU' | 'GPU' = 'CPU') {}
+
   private landmarker: HandLandmarker | null = null;
   private connections: HandConnection[] = [];
   private initializePromise: Promise<void> | null = null;
@@ -144,7 +146,7 @@ export class HandDetection {
       this.landmarker = await HandLandmarkerClass.createFromOptions(fileset, {
         baseOptions: {
           modelAssetPath: '/mediapipe/models/hand_landmarker.task',
-          delegate: 'CPU',
+          delegate: this.delegate,
         },
         runningMode: 'VIDEO',
         numHands: 1,

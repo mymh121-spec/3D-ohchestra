@@ -103,6 +103,23 @@ button:disabled { cursor: not-allowed; }
 .console-tabs { width: 100%; height: 44px !important; flex: 0 0 auto; padding: 0 8px !important; border-bottom: 1px solid #263239; border-radius: 0 !important; background: #0f161a !important; }
 .console-tabs [data-slot='tabs-trigger'] { height: 30px; font-size: 11px; }
 .tab-body { height: calc(100% - 44px); margin: 0; padding: 14px; overflow: auto; }
+.tab-body[hidden] { display: none; }
+.gesture-lab { display: grid; gap: 14px; font-size: 12px; line-height: 1.5; }
+.gesture-lab section { border-top: 1px solid #293740; padding-top: 12px; }
+.gesture-lab h3, .lab-results > div { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.gesture-lab h3 { font-size: 13px; font-weight: 650; }
+.gesture-lab em, .lab-run span { color: #6cc9ff; font: 600 11px var(--font-mono); }
+.gesture-lab p { color: #aebdc4; margin: 6px 0 10px; word-break: keep-all; overflow-wrap: anywhere; }
+.gesture-lab .lab-notice { color: #ffb681; margin: 0; }
+.lab-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.gesture-lab button { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 4px 9px; color: #d5e3eb; background: #1a252e; border: 1px solid #34434c; border-radius: 4px; font-size: 11px; }
+.gesture-lab button[aria-pressed='true'], .gesture-lab button:enabled:hover { color: #91d6ff; border-color: #5394b9; background: #173345; }
+.gesture-lab button:disabled { opacity: .5; }
+.lab-run { padding: 22px 12px; border-radius: 6px; border: 1px solid #345164; background: #0f1d26; text-align: center; }
+.lab-run strong { display: block; font-size: 20px; margin: 18px 0 8px; }
+.lab-run progress { width: 100%; accent-color: #6cc9ff; }
+.lab-results > div { border-bottom: 1px solid #263239; font-size: 11px; padding: 6px 0; }
+.lab-results b { color: #b7cbd4; font-weight: 500; }
 .conductor-options { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 10px; }
 .conductor-options > div { min-width: 0; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 7px; padding: 7px 8px; border: 1px solid #2a3840; background: #0e1519; border-radius: 4px; }
 .conductor-options > div > span { min-width: 0; }
