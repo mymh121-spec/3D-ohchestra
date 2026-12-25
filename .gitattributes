@@ -1,0 +1,5 @@
+# Treat model and WebAssembly assets as binary files to avoid text diff/CRLF corruption.
+# If migrating existing large MediaPipe binaries to Git LFS in the future, run `git lfs migrate import --include="*.task,*.wasm"`.
+*.task binary
+*.wasm binary
+*.tflite binary

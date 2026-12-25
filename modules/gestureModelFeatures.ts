@@ -22,33 +22,50 @@ export type GestureModelPrediction = {
   confidence: number;
 };
 
+export type EncodeGestureOptions = {
+  aspectRatio?: number;
+  mirror?: boolean;
+};
+
 const PALM_INDICES = [0, 5, 9, 13, 17];
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+function safeAspect(aspectRatio?: number) {
+  return aspectRatio && Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 1;
+}
 
 export function encodeGestureModelFrame(
   landmarks: HandLandmarkPoint[],
   handedness: string | null,
+  options: EncodeGestureOptions = {},
 ): number[] | null {
   if (landmarks.length < 21) return null;
+  const aspectRatio = safeAspect(options.aspectRatio);
+  const mirrorCamera = options.mirror ?? false;
+  const screenX = (point: HandLandmarkPoint) => (mirrorCamera ? 1 - point.x : point.x);
+
   const wrist = landmarks[0];
+  const wristX = screenX(wrist);
   const indexKnuckle = landmarks[5];
   const pinkyKnuckle = landmarks[17];
   const palmSpan = Math.hypot(
-    indexKnuckle.x - pinkyKnuckle.x,
-    indexKnuckle.y - pinkyKnuckle.y,
+    screenX(indexKnuckle) - screenX(pinkyKnuckle),
+    (indexKnuckle.y - pinkyKnuckle.y) / aspectRatio,
     indexKnuckle.z - pinkyKnuckle.z,
   );
   if (palmSpan < 0.015) return null;
 
-  const mirror = handedness === 'Left' ? -1 : 1;
+  // Canonicalize finger geometry so left- and right-hand shapes align, while keeping
+  // global screen anchor X consistent with directional commands (balance-left / balance-right).
+  const handednessMirror = handedness === 'Left' ? -1 : 1;
   const features = landmarks.slice(0, 21).flatMap((landmark) => [
-    clamp(((landmark.x - wrist.x) / palmSpan) * mirror, -3, 3) / 3,
-    clamp((landmark.y - wrist.y) / palmSpan, -3, 3) / 3,
+    clamp((((screenX(landmark) - wristX) / palmSpan) * handednessMirror), -3, 3) / 3,
+    clamp(((landmark.y - wrist.y) / aspectRatio) / palmSpan, -3, 3) / 3,
     clamp((landmark.z - wrist.z) / palmSpan, -3, 3) / 3,
   ]);
   const anchor = PALM_INDICES.reduce(
     (sum, index) => ({
-      x: sum.x + landmarks[index].x / PALM_INDICES.length,
+      x: sum.x + screenX(landmarks[index]) / PALM_INDICES.length,
       y: sum.y + landmarks[index].y / PALM_INDICES.length,
     }),
     { x: 0, y: 0 },

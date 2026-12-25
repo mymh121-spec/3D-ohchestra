@@ -25,14 +25,24 @@ const FINGER_JOINTS = [
 const PALM_INDICES = [0, 5, 9, 13, 17];
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-const distance = (a: HandLandmarkPoint, b: HandLandmarkPoint) =>
-  Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
-export function extractGestureFeatures(landmarks: HandLandmarkPoint[]): GestureFeatures {
+function safeAspect(aspectRatio: number) {
+  return Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 1;
+}
+
+function distance(a: HandLandmarkPoint, b: HandLandmarkPoint, aspectRatio: number) {
+  return Math.hypot(a.x - b.x, (a.y - b.y) / aspectRatio, a.z - b.z);
+}
+
+export function extractGestureFeatures(
+  landmarks: HandLandmarkPoint[],
+  aspectRatio = 1,
+): GestureFeatures {
   if (landmarks.length < 21) {
     return { gesture: 'unknown', confidence: 0, extendedFingers: 0, pinchRatio: 1, openness: 0 };
   }
 
+  const ratio = safeAspect(aspectRatio);
   const palmCenter = PALM_INDICES.reduce(
     (sum, index) => ({
       x: sum.x + landmarks[index].x / PALM_INDICES.length,
@@ -41,29 +51,41 @@ export function extractGestureFeatures(landmarks: HandLandmarkPoint[]): GestureF
     }),
     { x: 0, y: 0, z: 0 },
   );
-  const palmSpan = distance(landmarks[5], landmarks[17]);
+  const palmSpan = distance(landmarks[5], landmarks[17], ratio);
   if (palmSpan < 0.015) {
     return { gesture: 'unknown', confidence: 0, extendedFingers: 0, pinchRatio: 1, openness: 0 };
   }
 
   const extended = FINGER_JOINTS.map(({ mcp, pip, tip }) => {
-    const palmTip = distance(palmCenter, landmarks[tip]);
-    const palmPip = distance(palmCenter, landmarks[pip]);
-    const segmentReach = distance(landmarks[mcp], landmarks[tip]);
-    const bentReach = distance(landmarks[mcp], landmarks[pip]);
+    const palmTip = distance(palmCenter, landmarks[tip], ratio);
+    const palmPip = distance(palmCenter, landmarks[pip], ratio);
+    const segmentReach = distance(landmarks[mcp], landmarks[tip], ratio);
+    const bentReach = distance(landmarks[mcp], landmarks[pip], ratio);
     return palmTip > palmPip * 1.12 && segmentReach > bentReach * 1.35;
   });
   const extendedFingers = extended.filter(Boolean).length;
-  const thumbTipDistance = distance(palmCenter, landmarks[4]);
-  const thumbJointDistance = distance(palmCenter, landmarks[3]);
+  const nonIndexExtended = extended.slice(1).filter(Boolean).length;
+  const thumbTipDistance = distance(palmCenter, landmarks[4], ratio);
+  const thumbJointDistance = distance(palmCenter, landmarks[3], ratio);
   const thumbExtended = thumbTipDistance > thumbJointDistance * 1.12;
-  const pinchRatio = distance(landmarks[4], landmarks[8]) / palmSpan;
+  const pinchRatio = distance(landmarks[4], landmarks[8], ratio) / palmSpan;
   const openness = FINGER_JOINTS.reduce(
-    (sum, { tip }) => sum + distance(palmCenter, landmarks[tip]) / palmSpan,
+    (sum, { tip }) => sum + distance(palmCenter, landmarks[tip], ratio) / palmSpan,
     0,
   ) / FINGER_JOINTS.length;
+  const nonIndexOpenness = FINGER_JOINTS.slice(1).reduce(
+    (sum, { tip }) => sum + distance(palmCenter, landmarks[tip], ratio) / palmSpan,
+    0,
+  ) / 3;
+  const indexReach = distance(landmarks[5], landmarks[8], ratio) / palmSpan;
 
-  if (pinchRatio < 0.34) {
+  // Distinguish a tight fist (where thumb rests near the curled index tip) from an intentional pinch.
+  const isTightFist = extendedFingers === 0 && openness < 1.15 && nonIndexOpenness < 1.12 && indexReach < 0.72;
+  const isDeliberatePinch = pinchRatio < 0.34 && !isTightFist && (
+    nonIndexExtended >= 1 || nonIndexOpenness >= 1.12 || indexReach >= 0.72
+  );
+
+  if (isDeliberatePinch) {
     return {
       gesture: 'pinch',
       confidence: clamp(1 - pinchRatio / 0.45, 0.55, 1),
@@ -75,7 +97,7 @@ export function extractGestureFeatures(landmarks: HandLandmarkPoint[]): GestureF
 
   const thumbVector = {
     x: landmarks[4].x - landmarks[2].x,
-    y: landmarks[4].y - landmarks[2].y,
+    y: (landmarks[4].y - landmarks[2].y) / ratio,
   };
   const normalizedThumbVertical = Math.abs(thumbVector.y) / palmSpan;
   if (

@@ -13,10 +13,21 @@ describe('calibration and AutoSim export', () => {
   it('selects on validation only, reports test separately', () => {
     const points = sample();
     const original = calibrate(points, 5);
-    const changed = calibrate(points.map(p => p.ms < 8000 ? p : { ...p, x: Math.sin(p.ms) }), 5);
+    const changed = calibrate(points.map((p) => (p.ms < 8000 ? p : { ...p, x: Math.sin(p.ms) })), 5);
     expect(changed.selected).toEqual(original.selected);
     expect(changed.testError).not.toEqual(original.testError);
     expect(original.selected.validation).toBeLessThanOrEqual(original.candidates[0].validation);
+  });
+
+  it('prefers smoother cutoff frequencies when measurements contain high-frequency hand jitter', () => {
+    const noisy = sample().map((p, i) => ({
+      ...p,
+      x: p.x + (i % 2 === 0 ? 0.06 : -0.06),
+      y: p.y + (i % 2 === 0 ? -0.05 : 0.05),
+    }));
+    const result = calibrate(noisy, 12);
+    expect(result.selected.hz).toBeLessThan(12);
+    expect(result.testError).toBeLessThan(result.baselineError);
   });
 
   it('keeps observations on their side of the split and avoids bridging a dropout', () => {
@@ -24,14 +35,14 @@ describe('calibration and AutoSim export', () => {
     const rows = motionCsv(points).trim().split('\n').slice(1);
     expect(rows).toHaveLength(174);
     expect(rows[0].split(',').map(Number).slice(3, 6)).toEqual([0, 1, 0.5]);
-    expect(rows.filter(r => r.startsWith('test,'))).toHaveLength(56);
+    expect(rows.filter((r) => r.startsWith('test,'))).toHaveLength(56);
     const withGap = motionCsv(points.filter((_, i) => i < 8 || i > 12));
     expect(withGap.trim().split('\n').slice(1)).toHaveLength(167);
   });
 
   it('rejects insufficient, still or corrupt measurements', () => {
     expect(() => calibrate([], 5)).toThrow();
-    expect(() => calibrate(sample().map(p => ({ ...p, x: 0, y: 0, z: 0 })), 5)).toThrow();
+    expect(() => calibrate(sample().map((p) => ({ ...p, x: 0, y: 0, z: 0 })), 5)).toThrow();
     const data = sample();
     data[4].y = Number.NaN;
     expect(() => calibrate(data, 5)).toThrow();

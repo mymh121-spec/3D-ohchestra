@@ -19,6 +19,11 @@ export type HandDetectionFrame = {
 
 export type HandLandmarkLike = Pick<NormalizedLandmark, 'x' | 'y' | 'z'>;
 
+export type MeasureHandOptions = {
+  aspectRatio?: number;
+  mirror?: boolean;
+};
+
 export type HandMeasurement = {
   pose: BatonPose;
   anchor: { x: number; y: number };
@@ -30,38 +35,68 @@ type HandConnection = { start: number; end: number };
 
 const PALM_INDICES = [0, 5, 9, 13, 17];
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+const scratchEuler = new Euler();
+const scratchQuat = new Quaternion();
+
+function safeAspect(aspectRatio?: number) {
+  return aspectRatio && Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 1;
+}
+
+export function resolveHandedness(raw: string | null, mirror: boolean): string | null {
+  if (!raw || !mirror) return raw;
+  if (raw === 'Left') return 'Right';
+  if (raw === 'Right') return 'Left';
+  return raw;
+}
 
 export function measureHandLandmarks(
   landmarks: HandLandmarkLike[],
   timestamp = performance.now(),
   confidence = 0.8,
+  options: MeasureHandOptions = {},
 ): HandMeasurement | null {
   if (landmarks.length < 21) return null;
 
-  const anchor = PALM_INDICES.reduce(
+  const aspectRatio = safeAspect(options.aspectRatio);
+  const mirror = options.mirror ?? false;
+  const xSign = mirror ? -1 : 1;
+
+  const rawAnchor = PALM_INDICES.reduce(
     (sum, index) => ({
       x: sum.x + landmarks[index].x / PALM_INDICES.length,
       y: sum.y + landmarks[index].y / PALM_INDICES.length,
     }),
     { x: 0, y: 0 },
   );
+  const anchor = {
+    x: mirror ? 1 - rawAnchor.x : rawAnchor.x,
+    y: rawAnchor.y,
+  };
+
   const wrist = landmarks[0];
   const middleKnuckle = landmarks[9];
   const rawDirection = {
-    x: middleKnuckle.x - wrist.x,
-    y: middleKnuckle.y - wrist.y,
+    x: (middleKnuckle.x - wrist.x) * xSign,
+    y: (middleKnuckle.y - wrist.y) / aspectRatio,
   };
   const directionLength = Math.hypot(rawDirection.x, rawDirection.y) || 1;
   const direction = {
     x: rawDirection.x / directionLength,
     y: rawDirection.y / directionLength,
   };
+
   const indexKnuckle = landmarks[5];
   const pinkyKnuckle = landmarks[17];
-  const palmSpan = Math.hypot(indexKnuckle.x - pinkyKnuckle.x, indexKnuckle.y - pinkyKnuckle.y);
+  const knuckleDx = (pinkyKnuckle.x - indexKnuckle.x) * xSign;
+  const knuckleDy = (pinkyKnuckle.y - indexKnuckle.y) / aspectRatio;
+  const knuckleDz = pinkyKnuckle.z - indexKnuckle.z;
+  const palmSpan = Math.hypot(knuckleDx, knuckleDy);
+
   const pitch = clamp((wrist.z - middleKnuckle.z) * 5, -0.9, 0.9);
+  const yaw = clamp(Math.atan2(knuckleDz, Math.max(palmSpan, 0.02)), -0.9, 0.9);
   const roll = Math.atan2(direction.x, -direction.y);
-  const quaternion = new Quaternion().setFromEuler(new Euler(pitch, 0, roll, 'XYZ')).normalize();
+  scratchEuler.set(pitch, yaw, roll, 'XYZ');
+  scratchQuat.setFromEuler(scratchEuler).normalize();
 
   return {
     pose: {
@@ -70,8 +105,8 @@ export function measureHandLandmarks(
         y: clamp((0.5 - anchor.y) * 2.2, -1, 1),
         z: clamp((palmSpan - 0.07) / 0.22, 0, 1),
       },
-      rotation: { x: pitch, y: 0, z: roll },
-      quaternion: { x: quaternion.x, y: quaternion.y, z: quaternion.z, w: quaternion.w },
+      rotation: { x: pitch, y: yaw, z: roll },
+      quaternion: { x: scratchQuat.x, y: scratchQuat.y, z: scratchQuat.z, w: scratchQuat.w },
       timestamp,
       confidence: clamp(confidence, 0, 1),
     },
@@ -82,7 +117,10 @@ export function measureHandLandmarks(
 }
 
 export class HandDetection {
-  constructor(readonly delegate: 'CPU' | 'GPU' = 'CPU') {}
+  constructor(
+    readonly delegate: 'CPU' | 'GPU' = 'CPU',
+    private mirror = true,
+  ) {}
 
   private landmarker: HandLandmarker | null = null;
   private connections: HandConnection[] = [];
@@ -93,6 +131,16 @@ export class HandDetection {
   state: HandDetectorState = 'idle';
   errorMessage = '';
 
+  setMirror(enabled: boolean) {
+    if (this.mirror === enabled) return;
+    this.mirror = enabled;
+    this.batonRenderer.reset();
+  }
+
+  get isMirrored() {
+    return this.mirror;
+  }
+
   initialize(): Promise<void> {
     if (this.initializePromise) return this.initializePromise;
     this.state = 'loading';
@@ -100,12 +148,17 @@ export class HandDetection {
     return this.initializePromise;
   }
 
-  detect(video: HTMLVideoElement, preview: HTMLCanvasElement | undefined, timestamp = performance.now()): HandDetectionFrame | null {
+  detect(
+    video: HTMLVideoElement,
+    preview: HTMLCanvasElement | undefined,
+    timestamp = performance.now(),
+  ): HandDetectionFrame | null {
     if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth) return null;
     if (video.currentTime === this.lastVideoTime) return null;
     this.lastVideoTime = video.currentTime;
 
     const startedAt = performance.now();
+    const aspectRatio = video.videoWidth / Math.max(1, video.videoHeight);
     let result: HandLandmarkerResult | null = null;
     if (this.landmarker) {
       const monotonicTimestamp = Math.max(timestamp, this.lastTimestamp + 1);
@@ -115,10 +168,15 @@ export class HandDetection {
 
     const landmarks = result?.landmarks[0] ?? null;
     const confidence = result?.handedness[0]?.[0]?.score ?? 0;
-    const handedness = result?.handedness[0]?.[0]?.categoryName ?? null;
-    const measurement = landmarks ? measureHandLandmarks(landmarks, timestamp, confidence) : null;
-    const gestureFeatures = landmarks ? extractGestureFeatures(landmarks) : null;
-    const modelFeatures = landmarks ? encodeGestureModelFrame(landmarks, handedness) : null;
+    const rawHandedness = result?.handedness[0]?.[0]?.categoryName ?? null;
+    const handedness = resolveHandedness(rawHandedness, this.mirror);
+    const measurement = landmarks
+      ? measureHandLandmarks(landmarks, timestamp, confidence, { aspectRatio, mirror: this.mirror })
+      : null;
+    const gestureFeatures = landmarks ? extractGestureFeatures(landmarks, aspectRatio) : null;
+    const modelFeatures = landmarks
+      ? encodeGestureModelFrame(landmarks, handedness, { aspectRatio, mirror: this.mirror })
+      : null;
     if (preview) this.drawPreview(video, preview, landmarks, measurement);
     return {
       pose: measurement?.pose ?? null,
@@ -180,7 +238,16 @@ export class HandDetection {
     }
     const context = canvas.getContext('2d');
     if (!context) return;
+
+    context.save();
+    if (this.mirror) {
+      context.translate(width, 0);
+      context.scale(-1, 1);
+    }
     context.drawImage(video, 0, 0, width, height);
+    context.restore();
+
+    const mapX = (normalizedX: number) => (this.mirror ? 1 - normalizedX : normalizedX) * width;
 
     if (landmarks) {
       context.save();
@@ -193,37 +260,33 @@ export class HandDetection {
         const end = landmarks[connection.end];
         if (!start || !end) continue;
         context.beginPath();
-        context.moveTo(start.x * width, start.y * height);
-        context.lineTo(end.x * width, end.y * height);
+        context.moveTo(mapX(start.x), start.y * height);
+        context.lineTo(mapX(end.x), end.y * height);
         context.stroke();
       }
       landmarks.forEach((landmark, index) => {
         context.fillStyle = index === 0 ? '#e7563b' : '#eaf8f1';
         context.beginPath();
-        context.arc(landmark.x * width, landmark.y * height, index === 0 ? 5 : 3, 0, Math.PI * 2);
+        context.arc(mapX(landmark.x), landmark.y * height, index === 0 ? 5 : 3, 0, Math.PI * 2);
         context.fill();
       });
       context.restore();
     }
 
-    if (!measurement) {
+    if (!measurement || !landmarks) {
       this.batonRenderer.draw(context, canvas, null);
       return;
     }
-    const pixelDirection = {
-      x: measurement.direction.x * width,
-      y: measurement.direction.y * height,
-    };
-    const pixelDirectionLength = Math.hypot(pixelDirection.x, pixelDirection.y) || 1;
-    const indexKnuckle = landmarks![5];
-    const pinkyKnuckle = landmarks![17];
+
+    const indexKnuckle = landmarks[5];
+    const pinkyKnuckle = landmarks[17];
     const gripScale = Math.hypot(
       (indexKnuckle.x - pinkyKnuckle.x) * width,
       (indexKnuckle.y - pinkyKnuckle.y) * height,
     );
     this.batonRenderer.draw(context, canvas, {
       anchor: { x: measurement.anchor.x * width, y: measurement.anchor.y * height },
-      direction: { x: pixelDirection.x / pixelDirectionLength, y: pixelDirection.y / pixelDirectionLength },
+      direction: measurement.direction,
       gripScale,
     });
   }

@@ -1,13 +1,14 @@
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
+import { resolveChromePath } from './find-chrome.mjs';
 
-const chromePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const executablePath = resolveChromePath();
 const baseUrl = process.env.QA_URL || 'http://localhost:3000/';
 const resultsDir = 'test-results';
 await mkdir(resultsDir, { recursive: true });
 
 const browser = await chromium.launch({
-  executablePath: chromePath,
+  ...(executablePath ? { executablePath } : {}),
   headless: true,
   args: [
     '--use-fake-device-for-media-stream',
@@ -126,7 +127,7 @@ try {
   if (!gestureModelState?.includes('모델 없음') && !gestureModelState?.includes('모델 준비됨')) {
     throw new Error(`Gesture model failed to initialize: ${gestureModelState}`);
   }
-  const sampleButtons = page.locator('.gesture-sample-grid button');
+  const sampleButtons = page.locator('.gesture-sample-grid .sample-capture-btn');
   const sampleButtonCount = await sampleButtons.count();
   if (sampleButtonCount !== 9) throw new Error(`Gesture training labels are incomplete: ${sampleButtonCount}`);
   if (!await sampleButtons.first().isDisabled()) throw new Error('Gesture capture should require a detected camera hand');
@@ -139,6 +140,8 @@ try {
   const beatSyncSwitch = page.getByRole('switch', { name: '박자 동기화' });
   await beatSyncSwitch.click();
   if (!await beatSyncSwitch.isChecked()) throw new Error('Beat sync switch did not enable');
+  const mirrorSwitch = page.getByRole('switch', { name: '카메라 거울 모드' });
+  if (!await mirrorSwitch.isChecked()) throw new Error('Mirror mode should default to ON');
   await page.getByRole('tab', { name: '매핑' }).click();
   await page.getByLabel('박자 패턴').selectOption('3');
   const threeBeatReadout = await page.locator('.beat-badge').textContent();

@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { BatonFrame } from './types';
 
 const TRAIL_LENGTH = 80;
+const POSITION_RESPONSE_RATE = 15.0; // ~0.22 alpha at 60Hz
+const ROTATION_RESPONSE_RATE = 13.4; // ~0.20 alpha at 60Hz
 
 export class BatonVisualizer {
   private readonly scene = new THREE.Scene();
@@ -10,6 +12,7 @@ export class BatonVisualizer {
   private readonly baton = new THREE.Group();
   private readonly targetPosition = new THREE.Vector3(0, 0, 0);
   private readonly targetQuaternion = new THREE.Quaternion();
+  private readonly poseQuaternion = new THREE.Quaternion();
   private readonly alignQuaternion = new THREE.Quaternion().setFromUnitVectors(
     new THREE.Vector3(0, 1, 0),
     new THREE.Vector3(0, 0, 1),
@@ -20,6 +23,7 @@ export class BatonVisualizer {
   private readonly resizeObserver: ResizeObserver;
   private trailPoints: THREE.Vector3[] = [];
   private lastTrailAt = 0;
+  private lastFrameAt = 0;
   private animationFrame = 0;
 
   constructor(private readonly mount: HTMLElement) {
@@ -61,11 +65,19 @@ export class BatonVisualizer {
     this.baton.add(shaft, handle, tip);
     this.scene.add(this.baton);
 
-    this.trailGeometry.setAttribute('position', new THREE.BufferAttribute(this.trailPositions, 3).setUsage(THREE.DynamicDrawUsage));
+    this.trailGeometry.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.trailPositions, 3).setUsage(THREE.DynamicDrawUsage),
+    );
     this.trailGeometry.setDrawRange(0, 0);
     this.trail = new THREE.Line(
       this.trailGeometry,
-      new THREE.LineBasicMaterial({ color: 0x6cc9ff, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending }),
+      new THREE.LineBasicMaterial({
+        color: 0x6cc9ff,
+        transparent: true,
+        opacity: 0.42,
+        blending: THREE.AdditiveBlending,
+      }),
     );
     this.scene.add(this.trail);
 
@@ -85,18 +97,18 @@ export class BatonVisualizer {
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.mount);
     this.resize();
-    this.animate();
+    this.animationFrame = requestAnimationFrame(this.animate);
   }
 
   update(frame: BatonFrame) {
     this.targetPosition.set(frame.position.x * 3.1, frame.position.y * 2.15, (frame.position.z - 0.5) * 2.2);
-    const poseQuaternion = new THREE.Quaternion(
+    this.poseQuaternion.set(
       frame.quaternion.x,
       frame.quaternion.y,
       frame.quaternion.z,
       frame.quaternion.w,
     );
-    this.targetQuaternion.copy(poseQuaternion).multiply(this.alignQuaternion);
+    this.targetQuaternion.copy(this.poseQuaternion).multiply(this.alignQuaternion);
     const now = performance.now();
     const last = this.trailPoints.at(-1);
     if (!last || last.distanceTo(this.targetPosition) > 0.045 || now - this.lastTrailAt > 75) {
@@ -125,9 +137,15 @@ export class BatonVisualizer {
     this.renderer.setSize(width, height, false);
   }
 
-  private animate = () => {
-    this.baton.position.lerp(this.targetPosition, 0.22);
-    this.baton.quaternion.slerp(this.targetQuaternion, 0.2);
+  private animate = (now: number) => {
+    const dt = this.lastFrameAt
+      ? Math.min(0.1, Math.max(1 / 240, (now - this.lastFrameAt) / 1000))
+      : 1 / 60;
+    this.lastFrameAt = now;
+    const posAlpha = 1 - Math.exp(-dt * POSITION_RESPONSE_RATE);
+    const rotAlpha = 1 - Math.exp(-dt * ROTATION_RESPONSE_RATE);
+    this.baton.position.lerp(this.targetPosition, posAlpha);
+    this.baton.quaternion.slerp(this.targetQuaternion, rotAlpha);
     this.renderer.render(this.scene, this.camera);
     this.animationFrame = requestAnimationFrame(this.animate);
   };

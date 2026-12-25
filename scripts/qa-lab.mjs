@@ -3,34 +3,37 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
+import { resolveChromePath } from './find-chrome.mjs';
 
 await mkdir('test-results', { recursive: true });
+const executablePath = resolveChromePath();
 const browser = await chromium.launch({
-  executablePath: process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  ...(executablePath ? { executablePath } : {}),
   headless: true,
   args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader-webgl', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
 });
 try {
   const page = await browser.newPage({ viewport: { width: 1360, height: 850 } });
   const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
-  page.on('response', r => { if (!r.ok() && r.status() >= 400) errors.push(r.url()); });
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('response', (r) => { if (!r.ok() && r.status() >= 400) errors.push(r.url()); });
   await page.goto(process.env.QA_URL || 'http://localhost:3000/', { waitUntil: 'networkidle' });
   await page.evaluate(async () => {
     const { GestureCommandModel } = await import('/modules/gestureModel.ts');
     const { GESTURE_MODEL_LABELS } = await import('/modules/gestureModelFeatures.ts');
     const model = new GestureCommandModel();
+    await model.clearSamples();
     for (const [i, label] of GESTURE_MODEL_LABELS.entries()) {
-      for (let k = 0; k < 5; k++) {
+      for (let k = 0; k < 5; k += 1) {
         await model.addSample(label, Array.from({ length: 24 }, (_, t) =>
-          Array.from({ length: 66 }, (_, j) => Math.sin(j + 0.01 * k + 0.1 * t + i * 0.6))));
+          Array.from({ length: 66 }, (_, j) => Math.sin(j + 0.01 * k + 0.1 * t + i * 0.6))), `session-${k % 2}`);
       }
     }
     model.dispose();
   });
   await page.reload({ waitUntil: 'networkidle' });
-  const tab = name => page.getByRole('tab', { name, exact: true }).click();
-  const click = name => page.getByRole('button', { name, exact: true }).click();
+  const tab = (name) => page.getByRole('tab', { name, exact: true }).click();
+  const click = (name) => page.getByRole('button', { name, exact: true }).click();
   await tab('학습');
   await click('모델 학습');
   await page.waitForFunction(() => document.body.textContent.includes('학습 완료 ·'), null, { timeout: 90000 });
@@ -48,11 +51,11 @@ try {
   await tab('실험실');
   await click('MediaPipe GPU');
   await page.waitForFunction(() =>
-    document.querySelector('.lab-notice') || [...document.querySelectorAll('.lab-actions button')].some(b =>
+    document.querySelector('.lab-notice') || [...document.querySelectorAll('.lab-actions button')].some((b) =>
       b.textContent === 'MediaPipe GPU' && b.getAttribute('aria-pressed') === 'true'));
   console.log(await page.locator('.gesture-lab section').nth(1).innerText());
   await click('MediaPipe CPU');
-  await page.waitForFunction(() => [...document.querySelectorAll('.lab-actions button')].some(b =>
+  await page.waitForFunction(() => [...document.querySelectorAll('.lab-actions button')].some((b) =>
     b.textContent === 'MediaPipe CPU' && b.getAttribute('aria-pressed') === 'true'));
   await page.evaluate(async () => {
     const { HandDetection } = await import('/modules/handDetection.ts');

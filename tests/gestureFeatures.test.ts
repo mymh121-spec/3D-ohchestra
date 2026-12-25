@@ -37,6 +37,12 @@ describe('extractGestureFeatures', () => {
     expect(extractGestureFeatures(curledHand()).gesture).toBe('fist');
   });
 
+  it('recognizes a tight fist even when the thumb rests close to the curled index tip', () => {
+    const tightFist = curledHand();
+    tightFist[4] = { x: tightFist[8].x + 0.02, y: tightFist[8].y, z: 0 };
+    expect(extractGestureFeatures(tightFist).gesture).toBe('fist');
+  });
+
   it('recognizes thumb direction while the other fingers are curled', () => {
     const up = curledHand();
     up[2] = { x: 0.43, y: 0.66, z: 0 };
@@ -54,5 +60,21 @@ describe('extractGestureFeatures', () => {
     const pinch = openHand();
     pinch[4] = { ...pinch[8] };
     expect(extractGestureFeatures(pinch).gesture).toBe('pinch');
+  });
+
+  it('corrects aspect ratio so gestures on 16:9 frames match 1:1 proportions', () => {
+    const aspect = 16 / 9;
+    const wideOpen = openHand().map((p) => ({
+      x: p.x,
+      y: 0.5 + (p.y - 0.5) * aspect,
+      z: p.z,
+    }));
+    const wideFist = curledHand().map((p) => ({
+      x: p.x,
+      y: 0.5 + (p.y - 0.5) * aspect,
+      z: p.z,
+    }));
+    expect(extractGestureFeatures(wideOpen, aspect).gesture).toBe('open-palm');
+    expect(extractGestureFeatures(wideFist, aspect).gesture).toBe('fist');
   });
 });

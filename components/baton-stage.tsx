@@ -1,5 +1,3 @@
-'use client';
-
 import { useEffect, useRef } from 'react';
 import { SimulationMode } from '@/modules/simulationMode';
 import { BatonVisualizer } from '@/modules/visualizer';
@@ -12,7 +10,7 @@ type BatonStageProps = {
 };
 
 export function BatonStage({ frame, simulationEnabled, onSimulationPose }: BatonStageProps) {
-  const mountRef = useRef<HTMLButtonElement>(null);
+  const mountRef = useRef<HTMLDivElement>(null);
   const visualizerRef = useRef<BatonVisualizer | null>(null);
 
   useEffect(() => {
@@ -36,17 +34,22 @@ export function BatonStage({ frame, simulationEnabled, onSimulationPose }: Baton
   }, [simulationEnabled, onSimulationPose]);
 
   return (
-    <button
-      type="button"
+    <div
+      role="application"
       className={`baton-stage ${simulationEnabled ? 'is-simulation' : ''}`}
       ref={mountRef}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard-operated 3D simulation stage.
       tabIndex={simulationEnabled ? 0 : -1}
-      aria-label={simulationEnabled ? '마우스와 키보드로 조작하는 3차원 지휘봉' : '카메라로 추적되는 3차원 지휘봉'}
+      aria-label={
+        simulationEnabled
+          ? '마우스와 키보드로 조작하는 3차원 지휘봉 무대'
+          : '카메라로 추적되는 3차원 지휘봉 무대'
+      }
     >
       <span className="stage-reticle" aria-hidden="true" />
       <span className="stage-axis axis-x">X</span>
       <span className="stage-axis axis-y">Y</span>
       <span className="stage-axis axis-z">Z</span>
-    </button>
+    </div>
   );
 }

@@ -1,11 +1,13 @@
+import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
-import assert from 'node:assert/strict';
+import { resolveChromePath } from './find-chrome.mjs';
 
 const server = await createServer({
   configFile: false, logLevel: 'error', appType: 'custom',
   cacheDir: 'node_modules/.vite-qa',
-  optimizeDeps: { include: ['@litertjs/core', '@tensorflow/tfjs', 'flatbuffers'] },
+  resolve: { alias: { '@': process.cwd() } },
+  optimizeDeps: { entries: [], include: ['@litertjs/core', '@tensorflow/tfjs', 'flatbuffers'] },
   server: { host: '127.0.0.1', port: 0 },
 });
 server.middlewares.use('/test', (_req, res) => {
@@ -15,8 +17,9 @@ server.middlewares.use('/test', (_req, res) => {
 let browser;
 try {
   await server.listen();
+  const executablePath = resolveChromePath();
   browser = await chromium.launch({
-    executablePath: process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    ...(executablePath ? { executablePath } : {}),
     headless: true,
     args: ['--enable-unsafe-swiftshader', '--enable-unsafe-webgpu', '--use-angle=swiftshader-webgl'],
   });
@@ -38,8 +41,8 @@ try {
     const bytes = exportTcn(model);
     const cpu = await LiteGesture.open(bytes, 'wasm');
     const deltas = [];
-    for (let i = 0; i < 3; i++) {
-      const output = await cpu.predict(x.dataSync().slice(i * 1584, (i+1) * 1584));
+    for (let i = 0; i < 3; i += 1) {
+      const output = await cpu.predict(x.dataSync().slice(i * 1584, (i + 1) * 1584));
       deltas.push(...output.map((v, j) => Math.abs(v - reference[i * 9 + j])));
     }
     cpu.dispose();

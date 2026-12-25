@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { measureHandLandmarks, type HandLandmarkLike } from '../modules/handDetection';
+import { measureHandLandmarks, resolveHandedness, type HandLandmarkLike } from '../modules/handDetection';
 
 function makeHand(): HandLandmarkLike[] {
   return Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
@@ -48,5 +48,56 @@ describe('markerless hand pose', () => {
     expect(near!.pose.position.z).toBeGreaterThan(far!.pose.position.z);
     expect(near!.pose.position.z).toBeLessThanOrEqual(1);
     expect(far!.pose.position.z).toBeGreaterThanOrEqual(0);
+  });
+
+  it('keeps palmSpan and Z depth invariant under 90-degree rotation on 16:9 video', () => {
+    const aspect = 16 / 9;
+    const horizontal = makeHand();
+    horizontal[0] = { x: 0.5, y: 0.7, z: 0 };
+    horizontal[5] = { x: 0.4, y: 0.5, z: 0 };
+    horizontal[9] = { x: 0.5, y: 0.45, z: 0 };
+    horizontal[17] = { x: 0.6, y: 0.5, z: 0 }; // 0.20 of image width
+
+    const vertical = makeHand();
+    vertical[0] = { x: 0.3, y: 0.5, z: 0 };
+    // Same physical length (0.20 * W) along Y axis is 0.20 * aspect in normalized Y!
+    vertical[5] = { x: 0.5, y: 0.5 - 0.1 * aspect, z: 0 };
+    vertical[9] = { x: 0.55, y: 0.5, z: 0 };
+    vertical[17] = { x: 0.5, y: 0.5 + 0.1 * aspect, z: 0 };
+
+    const hMeas = measureHandLandmarks(horizontal, 0, 1, { aspectRatio: aspect });
+    const vMeas = measureHandLandmarks(vertical, 0, 1, { aspectRatio: aspect });
+
+    expect(hMeas!.palmSpan).toBeCloseTo(vMeas!.palmSpan, 5);
+    expect(hMeas!.pose.position.z).toBeCloseTo(vMeas!.pose.position.z, 5);
+  });
+
+  it('mirrors X position and handedness consistently in selfie mirror mode', () => {
+    const hand = makeHand().map(() => ({ x: 0.25, y: 0.5, z: 0 }));
+    hand[0] = { x: 0.25, y: 0.7, z: 0 };
+    hand[5] = { x: 0.18, y: 0.5, z: 0 };
+    hand[9] = { x: 0.25, y: 0.42, z: 0 };
+    hand[13] = { x: 0.29, y: 0.5, z: 0 };
+    hand[17] = { x: 0.32, y: 0.5, z: 0 };
+
+    const raw = measureHandLandmarks(hand, 0, 1, { mirror: false });
+    const mirrored = measureHandLandmarks(hand, 0, 1, { mirror: true });
+
+    expect(raw!.pose.position.x).toBeLessThan(0);
+    expect(mirrored!.pose.position.x).toBeCloseTo(-raw!.pose.position.x, 5);
+    expect(resolveHandedness('Left', true)).toBe('Right');
+    expect(resolveHandedness('Right', true)).toBe('Left');
+    expect(resolveHandedness('Left', false)).toBe('Left');
+  });
+
+  it('computes non-zero yaw when the palm turns around the vertical axis', () => {
+    const turned = makeHand();
+    turned[0] = { x: 0.5, y: 0.7, z: 0 };
+    turned[5] = { x: 0.44, y: 0.5, z: -0.08 };
+    turned[9] = { x: 0.5, y: 0.45, z: 0 };
+    turned[17] = { x: 0.56, y: 0.5, z: 0.08 };
+
+    const meas = measureHandLandmarks(turned, 0, 1);
+    expect(Math.abs(meas!.pose.rotation.y)).toBeGreaterThan(0.5);
   });
 });

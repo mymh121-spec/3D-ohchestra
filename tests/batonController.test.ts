@@ -40,4 +40,43 @@ describe('BatonController', () => {
     expect(fastFrame.position.x).toBeGreaterThan(slowFrame.position.x);
     expect(fastFrame.position.x).toBeLessThan(1);
   });
+
+  it('triggers suddenStop at default 5Hz and 60fps after fast motion stops abruptly', () => {
+    const controller = new BatonController();
+    controller.reset(pose(-0.6, 0));
+    let time = 0;
+    let x = -0.6;
+    // Fast swipe across 200ms (~12 frames at 60fps)
+    for (let i = 0; i < 12; i += 1) {
+      time += 16.67;
+      x += 0.1;
+      controller.update(pose(x, time), time);
+    }
+    // Abrupt halt at final x over next 200ms
+    let triggered = false;
+    for (let i = 0; i < 12; i += 1) {
+      time += 16.67;
+      const frame = controller.update(pose(x, time), time);
+      if (frame.suddenStop) triggered = true;
+    }
+    expect(triggered).toBe(true);
+  });
+
+  it('decays speed consistently across 60Hz and 120Hz frame rates during holding', () => {
+    const c60 = new BatonController();
+    const c120 = new BatonController();
+    c60.reset(pose(0, 0));
+    c120.reset(pose(0, 0));
+    c60.update(pose(0.8, 16), 16);
+    c120.update(pose(0.8, 16), 16);
+
+    let f60 = c60.update(null, 32);
+    for (let t = 48; t <= 160; t += 16) f60 = c60.update(null, t);
+
+    let f120 = c120.update(null, 24);
+    for (let t = 32; t <= 160; t += 8) f120 = c120.update(null, t);
+
+    expect(f60.speed).toBeCloseTo(f120.speed, 1);
+    expect(f60.confidence).toBeCloseTo(f120.confidence, 2);
+  });
 });
